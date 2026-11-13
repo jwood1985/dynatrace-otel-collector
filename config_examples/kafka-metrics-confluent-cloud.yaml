@@ -1,0 +1,51 @@
+# Confluent Cloud -> Dynatrace: Kafka cluster/topic/consumer metrics.
+#
+# Based on kafka-metrics-receiver.yaml, with SASL_SSL (PLAIN) auth added for
+# Confluent Cloud. The kafkametricsreceiver connects over the native Kafka
+# protocol (TCP 9092), so run this on a VM/host with outbound 9092 to Confluent
+# and outbound 443 to Dynatrace.
+#
+# Required environment variables:
+#   BROKER_ADDRESS     e.g. pkc-56d1g.eastus.azure.confluent.cloud:9092
+#   KAFKA_API_KEY      Confluent *cluster-scoped* API key (not a Cloud/org key)
+#   KAFKA_API_SECRET   the matching secret
+#   DT_ENDPOINT        e.g. https://qof78400.live.dynatrace.com/api/v2/otlp
+#   DT_PLATFORM_TOKEN  Dynatrace platform token with scope: openpipeline:metrics:ingest
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  kafka_metrics:
+    brokers: ["${env:BROKER_ADDRESS}"]
+    # Confluent Cloud = SASL_SSL. TLS on (system CAs) + SASL/PLAIN with the key/secret.
+    tls:
+      insecure: false
+    sasl:
+      username: ${env:KAFKA_API_KEY}
+      password: ${env:KAFKA_API_SECRET}
+      mechanism: PLAIN
+    scrapers:
+      - brokers
+      - topics
+      - consumers
+    collection_interval: 60s
+
+processors:
+  cumulative_to_delta:
+    max_staleness: 25h
+
+exporters:
+  otlp_http:
+    endpoint: ${env:DT_ENDPOINT}
+    headers:
+      Authorization: "Bearer ${env:DT_PLATFORM_TOKEN}"
+
+service:
+  extensions: [health_check]
+  pipelines:
+    metrics:
+      receivers: [kafka_metrics]
+      processors: [cumulative_to_delta]
+      exporters: [otlp_http]
