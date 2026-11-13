@@ -1,0 +1,92 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: confluent-kafka-metrics
+  namespace: otel-confluent
+  labels:
+    app.kubernetes.io/name: confluent-kafka-metrics
+spec:
+  # replicas MUST stay 1: kafka_metrics is a PULL scraper. Two active replicas
+  # would scrape the same cluster and double-count every series in Dynatrace.
+  # HA here = "single active + auto-reschedule" (k8s restarts the pod on failure).
+  replicas: 1
+  strategy:
+    type: Recreate          # never run two scrapers at once, even during a rollout
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: confluent-kafka-metrics
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: confluent-kafka-metrics
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: collector
+          image: dynatrace/dynatrace-otel-collector:0.60.0
+          # Entrypoint already runs: /dynatrace-otel-collector --config /etc/otelcol/config.yaml
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            privileged: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            # Non-secret configuration (plain env):
+            - name: BROKER_ADDRESS
+              value: "pkc-56d1g.eastus.azure.confluent.cloud:9092"
+            - name: DT_ENDPOINT
+              value: "https://qof78400.live.dynatrace.com/api/v2/otlp"
+            # Secrets:
+            - name: KAFKA_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: confluent-dt-credentials
+                  key: KAFKA_API_KEY
+            - name: KAFKA_API_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: confluent-dt-credentials
+                  key: KAFKA_API_SECRET
+            - name: DT_PLATFORM_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: confluent-dt-credentials
+                  key: DT_PLATFORM_TOKEN
+          ports:
+            - name: health
+              containerPort: 13133
+          livenessProbe:
+            httpGet:
+              path: /
+              port: health
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/otelcol
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: confluent-kafka-metrics-config
+            items:
+              - key: config.yaml
+                path: config.yaml

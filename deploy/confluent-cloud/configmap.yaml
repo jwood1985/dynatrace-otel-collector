@@ -1,0 +1,54 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: confluent-kafka-metrics-config
+  namespace: otel-confluent
+  labels:
+    app.kubernetes.io/name: confluent-kafka-metrics
+data:
+  # Mounted at /etc/otelcol/config.yaml (the image's default --config path).
+  config.yaml: |
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+
+    receivers:
+      kafka_metrics:
+        brokers: ["${env:BROKER_ADDRESS}"]
+        # Confluent Cloud = SASL_SSL: TLS on (system CAs) + SASL/PLAIN.
+        tls:
+          insecure: false
+        auth:
+          sasl:
+            username: ${env:KAFKA_API_KEY}
+            password: ${env:KAFKA_API_SECRET}
+            mechanism: PLAIN
+        scrapers:
+          - brokers
+          - topics
+          - consumers
+        collection_interval: 60s
+
+    processors:
+      cumulative_to_delta:
+        max_staleness: 25h
+      batch:
+        send_batch_size: 1000
+        timeout: 10s
+
+    exporters:
+      otlp_http:
+        endpoint: ${env:DT_ENDPOINT}
+        headers:
+          Authorization: "Bearer ${env:DT_PLATFORM_TOKEN}"
+
+    service:
+      extensions: [health_check]
+      pipelines:
+        metrics:
+          receivers: [kafka_metrics]
+          processors: [cumulative_to_delta, batch]
+          exporters: [otlp_http]
+      telemetry:
+        metrics:
+          level: none

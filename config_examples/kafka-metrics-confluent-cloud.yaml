@@ -22,10 +22,11 @@ receivers:
     # Confluent Cloud = SASL_SSL. TLS on (system CAs) + SASL/PLAIN with the key/secret.
     tls:
       insecure: false
-    sasl:
-      username: ${env:KAFKA_API_KEY}
-      password: ${env:KAFKA_API_SECRET}
-      mechanism: PLAIN
+    auth:
+      sasl:
+        username: ${env:KAFKA_API_KEY}
+        password: ${env:KAFKA_API_SECRET}
+        mechanism: PLAIN
     scrapers:
       - brokers
       - topics
