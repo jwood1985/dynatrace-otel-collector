@@ -1,0 +1,77 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: confluent-kafka-metrics-routing
+  namespace: otel-confluent
+  labels:
+    app.kubernetes.io/name: confluent-kafka-metrics-routing
+spec:
+  # STILL replicas: 1 — one scraper of one cluster. The PROD/NON-PROD split is
+  # a fan-out INSIDE the collector (two pipelines), not a reason to add replicas.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: confluent-kafka-metrics-routing
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: confluent-kafka-metrics-routing
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: collector
+          image: dynatrace/dynatrace-otel-collector:0.60.0
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            privileged: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: BROKER_ADDRESS
+              value: "pkc-56d1g.eastus.azure.confluent.cloud:9092"
+            # Two Dynatrace SaaS tenants (non-secret endpoints):
+            - name: DT_PROD_ENDPOINT
+              value: "https://PROD_TENANT.live.dynatrace.com/api/v2/otlp"
+            - name: DT_NONPROD_ENDPOINT
+              value: "https://qof78400.live.dynatrace.com/api/v2/otlp"
+            - name: KAFKA_API_KEY
+              valueFrom: { secretKeyRef: { name: confluent-dt-credentials-multitenant, key: KAFKA_API_KEY } }
+            - name: KAFKA_API_SECRET
+              valueFrom: { secretKeyRef: { name: confluent-dt-credentials-multitenant, key: KAFKA_API_SECRET } }
+            - name: DT_PROD_TOKEN
+              valueFrom: { secretKeyRef: { name: confluent-dt-credentials-multitenant, key: DT_PROD_TOKEN } }
+            - name: DT_NONPROD_TOKEN
+              valueFrom: { secretKeyRef: { name: confluent-dt-credentials-multitenant, key: DT_NONPROD_TOKEN } }
+          ports:
+            - name: health
+              containerPort: 13133
+          livenessProbe:
+            httpGet: { path: /, port: health }
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet: { path: /, port: health }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          volumeMounts:
+            - name: config
+              mountPath: /etc/otelcol
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: confluent-kafka-metrics-routing-config
+            items:
+              - key: config.yaml
+                path: config.yaml

@@ -1,0 +1,87 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: confluent-kafka-metrics-routing-config
+  namespace: otel-confluent
+  labels:
+    app.kubernetes.io/name: confluent-kafka-metrics-routing
+data:
+  config.yaml: |
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+
+    receivers:
+      kafka_metrics:
+        brokers: ["${env:BROKER_ADDRESS}"]
+        tls:
+          insecure: false
+        auth:
+          sasl:
+            username: ${env:KAFKA_API_KEY}
+            password: ${env:KAFKA_API_SECRET}
+            mechanism: PLAIN
+        scrapers:
+          - brokers
+          - topics
+          - consumers
+        collection_interval: 60s
+
+    processors:
+      # ---- edge annotation: derive deployment.environment from topic/group names ----
+      # Tailor the regexes to YOUR naming convention. Datapoints that match neither
+      # (e.g. cluster-level kafka.brokers, which carry no topic/group) are left
+      # UNLABELED on purpose and are sent to BOTH tenants (see the filters below).
+      transform/env:
+        error_mode: ignore
+        metric_statements:
+          - context: datapoint
+            statements:
+              - set(datapoint.attributes["deployment.environment"], "prod")    where datapoint.attributes["topic"] != nil and IsMatch(datapoint.attributes["topic"], "(?i)^(prod|prd)[._-]")
+              - set(datapoint.attributes["deployment.environment"], "nonprod") where datapoint.attributes["topic"] != nil and IsMatch(datapoint.attributes["topic"], "(?i)^(nonprod|non-prod|dev|test|stg|staging|qa)[._-]")
+              - set(datapoint.attributes["deployment.environment"], "prod")    where datapoint.attributes["group"] != nil and IsMatch(datapoint.attributes["group"], "(?i)^(prod|prd)[._-]")
+              - set(datapoint.attributes["deployment.environment"], "nonprod") where datapoint.attributes["group"] != nil and IsMatch(datapoint.attributes["group"], "(?i)^(nonprod|non-prod|dev|test|stg|staging|qa)[._-]")
+
+      # keep PROD + UNLABELED (drop only explicit nonprod)
+      filter/prod:
+        error_mode: ignore
+        metrics:
+          datapoint:
+            - 'datapoint.attributes["deployment.environment"] == "nonprod"'
+      # keep NONPROD + UNLABELED (drop only explicit prod)
+      filter/nonprod:
+        error_mode: ignore
+        metrics:
+          datapoint:
+            - 'datapoint.attributes["deployment.environment"] == "prod"'
+
+      cumulative_to_delta:
+        max_staleness: 25h
+      batch:
+        send_batch_size: 1000
+        timeout: 10s
+
+    exporters:
+      otlp_http/prod:
+        endpoint: ${env:DT_PROD_ENDPOINT}
+        headers:
+          Authorization: "Bearer ${env:DT_PROD_TOKEN}"
+      otlp_http/nonprod:
+        endpoint: ${env:DT_NONPROD_ENDPOINT}
+        headers:
+          Authorization: "Bearer ${env:DT_NONPROD_TOKEN}"
+
+    service:
+      extensions: [health_check]
+      pipelines:
+        metrics/prod:
+          receivers: [kafka_metrics]
+          processors: [transform/env, filter/prod, cumulative_to_delta, batch]
+          exporters: [otlp_http/prod]
+        metrics/nonprod:
+          receivers: [kafka_metrics]
+          processors: [transform/env, filter/nonprod, cumulative_to_delta, batch]
+          exporters: [otlp_http/nonprod]
+      telemetry:
+        metrics:
+          level: none
